@@ -320,9 +320,9 @@ private def «bisect 2-element list is immediately resolved» : IO Unit := do
   assertEq #[] (Runner.bisectCacheCandidates bounds) "an adjacent window has no cache candidates"
 
 private def «cache candidates stay near the midpoint» : IO Unit := do
-  assertEq #[110, 109, 111, 108, 112]
-    (Runner.bisectCacheCandidates { knownGoodIndex := 100, knownBadIndex := 120 })
-    "try the midpoint before its closest neighbors"
+  assertEq #[112, 111, 113, 110, 114, 109, 115, 108, 116, 107, 117]
+    (Runner.bisectCacheCandidates { knownGoodIndex := 100, knownBadIndex := 124 })
+    "try the midpoint and its five closest neighbors on each side in distance order"
   assertEq #[12, 13]
     (Runner.bisectCacheCandidates { knownGoodIndex := 10, knownBadIndex := 15 })
     "retain the middle half when there are fewer candidates"

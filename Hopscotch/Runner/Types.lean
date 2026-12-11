@@ -72,7 +72,7 @@ structure RunStrategy where
       else s!"{stepNum}-{posIndex}"
 
 /-- The default number of neighbors on each side of the midpoint to check. -/
-def defaultCacheSearchRadius : Nat := 2
+def defaultCacheSearchRadius : Nat := 5
 
 /-- User-facing configuration for one `hopscotch` execution. -/
 structure Config where
