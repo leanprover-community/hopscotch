@@ -53,7 +53,7 @@ structure RunStrategy where
   /-- Construct the bump step for a specific version. Called once per probe. -/
   mkBump : String → ProbeStep
   /-- Check whether an item has a published build cache. Used only for cache-aware bisects. -/
-  cacheAvailable : String → IO Bool := fun _ => pure false
+  cacheAvailable : (revisionEndpoint : Option String) → String → IO Bool := fun _ _ => pure false
   /-- Bump step for an item with a published cache, if the strategy can use it. -/
   mkCachedBump : Option (String → ProbeStep) := none
   /-- Ordered steps to verify the project after bumping. -/
@@ -71,13 +71,20 @@ structure RunStrategy where
       if stepNum == posIndex then toString posIndex
       else s!"{stepNum}-{posIndex}"
 
+/-- The default number of neighbors on each side of the midpoint to check. -/
+def defaultCacheSearchRadius : Nat := 2
+
 /-- User-facing configuration for one `hopscotch` execution. -/
 structure Config where
   itemSource : ItemSource
   projectDir : System.FilePath := "."
   runMode : RunMode := .linear
   /-- Prefer nearby commits with published Mathlib Lake artifacts during a dependency bisect. -/
-  preferMathlibCache : Bool := false
+  preferCached : Bool := false
+  /-- Base URL for probing revision mappings. Defaults to Mathlib's public endpoint. -/
+  lakeRevisionEndpoint : Option String := none
+  /-- Maximum distance from the midpoint when choosing a cached pivot. -/
+  cacheSearchRadius : Nat := defaultCacheSearchRadius
   quiet : Bool := false
   allowDirtyWorkspace : Bool := false
   /-- When true, restore the lakefile/toolchain to the last *passing* commit
@@ -122,16 +129,23 @@ def nextBisectProbeIndex? (bounds : BisectBounds) : Option Nat :=
   else
     some <| bounds.knownGoodIndex + (bounds.knownBadIndex - bounds.knownGoodIndex) / 2
 
-/-- Try the midpoint, then up to two neighbors on each side, nearest first.
+/-- Try the midpoint, then neighbors within the radius, nearest first.
     Every candidate leaves at least a quarter of the gap on either side. -/
-def bisectCacheCandidates (bounds : BisectBounds) : Array Nat :=
+def bisectCacheCandidates (bounds : BisectBounds)
+    (radius : Nat := defaultCacheSearchRadius) : Array Nat := Id.run do
   match nextBisectProbeIndex? bounds with
-  | none => #[]
+  | none => return #[]
   | some mid =>
       let gap := bounds.knownBadIndex - bounds.knownGoodIndex
       let margin := (gap + 3) / 4
-      #[mid, mid - 1, mid + 1, mid - 2, mid + 2].filter fun i =>
-        bounds.knownGoodIndex + margin ≤ i && i ≤ bounds.knownBadIndex - margin
+      let left := min radius (mid - (bounds.knownGoodIndex + margin))
+      let right := min radius (bounds.knownBadIndex - margin - mid)
+      let mut candidates := #[mid]
+      for offset in [:max left right] do
+        let distance := offset + 1
+        if distance ≤ left then candidates := candidates.push (mid - distance)
+        if distance ≤ right then candidates := candidates.push (mid + distance)
+      return candidates
 
 /-- Update the bisect window after one probe result. -/
 def advanceBisectBounds (bounds : BisectBounds) (probeIndex : Nat)

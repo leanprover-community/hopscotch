@@ -173,7 +173,9 @@ def lakefileStrategy (dependencyName lakeCommand : String)
   kind := .dep
   verifyOptions := opts
   mkBump := fun version => lakeBumpStep dependencyName lakeCommand version
-  cacheAvailable := if mathlib then MathlibCache.isPublished else fun _ => pure false
+  cacheAvailable := fun endpoint commit =>
+    if mathlib then MathlibCache.isPublished commit (endpoint.getD MathlibCache.defaultRevisionEndpoint)
+    else pure false
   mkCachedBump := if mathlib then some (fun version =>
     lakeBumpStep dependencyName lakeCommand version (native := true)) else none
   verify := mkVerifySteps lakeCommand opts

@@ -43,9 +43,9 @@ private def nukeLakeDir (paths : Paths) : IO Unit := do
       IO.FS.removeFile entry.path
 
 private def bumpStepFor (config : Config) (commit : String) : IO ProbeStep := do
-  if config.preferMathlibCache && config.runMode == .bisect then
+  if config.preferCached && config.runMode == .bisect then
     if let some mkCachedBump := config.strategy.mkCachedBump then
-      if ← config.strategy.cacheAvailable commit then
+      if ← config.strategy.cacheAvailable config.lakeRevisionEndpoint commit then
         return mkCachedBump commit
   return config.strategy.mkBump commit
 
@@ -360,8 +360,9 @@ private partial def runBisect (config : Config) (paths : Paths) (commits : Array
       let bounds := bisectBounds updatedBisect
       match nextBisectProbeIndex? bounds with
       | some midpoint =>
-          let cached ← if config.preferMathlibCache then
-            (bisectCacheCandidates bounds).findM? fun i => config.strategy.cacheAvailable commits[i]!
+          let cached ← if config.preferCached then
+            (bisectCacheCandidates bounds config.cacheSearchRadius).findM? fun i =>
+              config.strategy.cacheAvailable config.lakeRevisionEndpoint commits[i]!
           else pure none
           let nextIndex := cached.getD midpoint
           let saved ← saveState paths config.resultsJsonPath <| buildBisectSearchState base commits updatedBisect nextIndex
@@ -512,13 +513,13 @@ def run (config : Config) (output : String → IO Unit := IO.println)
   ensureDirs paths
 
   -- Reuse a lookup for the selected pivot and when restoring a tested endpoint.
-  let config ← if config.preferMathlibCache && config.runMode == .bisect then
+  let config ← if config.preferCached && config.runMode == .bisect then
     let checked ← IO.mkRef ({} : Std.HashMap String Bool)
     let cacheAvailable := config.strategy.cacheAvailable
-    pure { config with strategy := { config.strategy with cacheAvailable := fun commit => do
+    pure { config with strategy := { config.strategy with cacheAvailable := fun endpoint commit => do
       if let some hit := (← checked.get)[commit]? then
         return hit
-      let hit ← cacheAvailable commit
+      let hit ← cacheAvailable endpoint commit
       checked.modify (·.insert commit hit)
       return hit } }
   else pure config

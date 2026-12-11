@@ -1,6 +1,7 @@
 import Hopscotch.Runner
 import Hopscotch.State
 import Hopscotch.FixCommand
+import Hopscotch.MathlibCache
 import Hopscotch.Util
 
 namespace Hopscotch.CLI
@@ -18,7 +19,8 @@ def depUsage : String :=
   "[--git-url URL] [--project-dir DIR] [--quiet] [--allow-dirty-workspace] " ++
   "[--keep-last-good] [--test] [--lint] " ++
   "[--build-args ARGS] [--test-args ARGS] [--lint-args ARGS] " ++
-  "[--no-auto-fix] [--scan-mode [linear|bisect]] [--prefer-mathlib-cache] " ++
+  "[--no-auto-fix] [--scan-mode [linear|bisect]] [--prefer-cached] " ++
+  "[--lake-revision-endpoint URL] [--cache-search-radius N] " ++
   "[--results-json PATH] [--config-file PATH]"
 
 /-- Shared usage text for `hopscotch toolchain`. -/
@@ -69,7 +71,9 @@ private structure DepConfigFile where
   gitUrl : Option String := none
   fromRef : Option String := none
   autoFix : Option Bool := none
-  preferMathlibCache : Option Bool := none
+  preferCached : Option Bool := none
+  lakeRevisionEndpoint : Option String := none
+  cacheSearchRadius : Option Nat := none
   deriving FromJson, Inhabited
 
 /-- Config file options for the `toolchain` subcommand. All fields are optional;
@@ -136,7 +140,9 @@ private structure DepParseState where
   gitUrl : Option String := none
   projectDir : Option System.FilePath := none
   runMode : RunMode := .bisect
-  preferMathlibCache : Bool := false
+  preferCached : Bool := false
+  lakeRevisionEndpoint : Option String := none
+  cacheSearchRadius : Option Nat := none
   quiet : Bool := false
   allowDirtyWorkspace : Option Bool := none
   keepLastGood : Option Bool := none
@@ -190,14 +196,25 @@ private def parseDepOptions (state : DepParseState) (args : List String) : IO De
       parseDepOptions { state with runMode := .bisect } rest
   | "--scan-mode" :: "linear" :: rest =>
       parseDepOptions { state with runMode := .linear } rest
-  | "--prefer-mathlib-cache" :: rest =>
-      parseDepOptions { state with preferMathlibCache := true } rest
+  | "--prefer-cached" :: rest =>
+      parseDepOptions { state with preferCached := true } rest
+  | "--lake-revision-endpoint" :: url :: rest =>
+      parseDepOptions { state with lakeRevisionEndpoint := some url } rest
+  | "--cache-search-radius" :: value :: rest => do
+      let some radius := value.toNat?
+        | throw <| IO.userError "--cache-search-radius must be a non-negative integer"
+      parseDepOptions { state with cacheSearchRadius := some radius } rest
   | _ =>
       throw <| IO.userError depUsage
 
 private def buildDepConfig (availableFixes : Array AutoFix.Fix)
     (state : DepParseState) : IO Runner.Config := do
   let cfg : DepConfigFile ← loadConfigFile state.configFile
+  let lakeRevisionEndpoint ← (state.lakeRevisionEndpoint <|> cfg.lakeRevisionEndpoint).mapM fun url =>
+    match MathlibCache.normalizeRevisionEndpoint? url with
+    | some endpoint => pure endpoint
+    | none => throw <| IO.userError
+        "--lake-revision-endpoint must be an HTTP(S) base URL without credentials, query, or fragment"
   let allowDirtyWorkspace := (state.allowDirtyWorkspace <|> cfg.allowDirtyWorkspace).getD false
   let keepLastGood := (state.keepLastGood <|> cfg.keepLastGood).getD false
   let autoFixEnabled := (state.autoFix <|> cfg.autoFix).getD true
@@ -238,7 +255,10 @@ private def buildDepConfig (availableFixes : Array AutoFix.Fix)
     itemSource := itemSource
     projectDir := projectDir
     runMode := state.runMode
-    preferMathlibCache := state.preferMathlibCache || cfg.preferMathlibCache.getD false
+    preferCached := state.preferCached || cfg.preferCached.getD false
+    lakeRevisionEndpoint := lakeRevisionEndpoint
+    cacheSearchRadius := (state.cacheSearchRadius <|> cfg.cacheSearchRadius).getD
+      Runner.defaultCacheSearchRadius
     quiet := state.quiet
     allowDirtyWorkspace := allowDirtyWorkspace
     keepLastGood := keepLastGood
@@ -451,7 +471,9 @@ private def buildContinueConfig (availableFixes : Array AutoFix.Fix)
     itemSource := Runner.ItemSource.range none none none
     projectDir := projectDir
     runMode := persisted.runMode
-    preferMathlibCache := spec.preferMathlibCache.getD false
+    preferCached := spec.preferCached.getD false
+    lakeRevisionEndpoint := spec.lakeRevisionEndpoint
+    cacheSearchRadius := spec.cacheSearchRadius.getD Runner.defaultCacheSearchRadius
     quiet := st.quiet
     allowDirtyWorkspace := st.allowDirtyWorkspace
     keepLastGood := st.keepLastGood

@@ -328,6 +328,10 @@ private def «cache candidates stay near the midpoint» : IO Unit := do
     "retain the middle half when there are fewer candidates"
   assertEq #[1] (Runner.bisectCacheCandidates { knownGoodIndex := 0, knownBadIndex := 2 })
     "use only the interior commit when the bounds are two apart"
+  let bounds : Runner.BisectBounds := { knownGoodIndex := 0, knownBadIndex := 16 }
+  assertEq #[8] (Runner.bisectCacheCandidates bounds 0) "radius zero only checks the midpoint"
+  assertEq #[8, 7, 9, 6, 10, 5, 11, 4, 12] (Runner.bisectCacheCandidates bounds 20)
+    "a larger radius still stays inside the middle half"
 
 private def «Lake mapping URL uses the commit and normalized toolchain» : IO Unit := do
   let sha := String.ofList (List.replicate 40 'a')
@@ -336,6 +340,12 @@ private def «Lake mapping URL uses the commit and normalized toolchain» : IO U
     (MathlibCache.revisionURL? sha "v4.37.0-rc2\n") "use the full SHA twice and normalize release aliases"
   assertEq none (MathlibCache.revisionURL? "master" "v4.37.0-rc2")
     "only full immutable revisions can be probed"
+  assertEq
+    (some s!"http://127.0.0.1:9000/cache/revisions/mathlib4/mathlib/leanprover-lean4-v4.37.0-rc2/{sha}/{sha}.jsonl")
+    (MathlibCache.revisionURL? sha "v4.37.0-rc2" "http://127.0.0.1:9000/cache/revisions/")
+    "use the configured revision base and normalize trailing slashes"
+  assertEq none (MathlibCache.revisionURL? sha "v4.37.0-rc2" "https://example.test/revisions?secret=abc")
+    "reject a configured endpoint whose query would change the object path"
 
 def suite : TestSuite := #[
   test_case «commit list normalization»,

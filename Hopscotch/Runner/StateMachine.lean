@@ -354,7 +354,9 @@ private def strategySpecOf (config : Config) : StrategySpec :=
     buildArgs := opts.buildArgs
     testArgs := opts.testArgs
     lintArgs := opts.lintArgs
-    preferMathlibCache := if config.preferMathlibCache then some true else none }
+    preferCached := if config.preferCached then some true else none
+    lakeRevisionEndpoint := config.lakeRevisionEndpoint
+    cacheSearchRadius := if config.preferCached then some config.cacheSearchRadius else none }
 
 /--
 Load persisted state for this checkout or create the initial state for a fresh run.
@@ -392,9 +394,16 @@ def loadInitialState (paths : Paths) (config : Config)
       if state.runMode != config.runMode then
         throw <| IO.userError
           "run mode changed since the last run; delete .lake/hopscotch/ to start over"
-      if (state.strategySpec.bind (·.preferMathlibCache)).getD false != config.preferMathlibCache then
+      if (state.strategySpec.bind (·.preferCached)).getD false != config.preferCached then
         throw <| IO.userError
           "cache preference changed since the last run; use hopscotch continue or start over"
+      if state.strategySpec.bind (·.lakeRevisionEndpoint) != config.lakeRevisionEndpoint then
+        throw <| IO.userError
+          "Lake revision endpoint changed since the last run; use hopscotch continue or start over"
+      if config.preferCached &&
+          (state.strategySpec.bind (·.cacheSearchRadius)).getD defaultCacheSearchRadius != config.cacheSearchRadius then
+        throw <| IO.userError
+          "cache search radius changed since the last run; use hopscotch continue or start over"
       return state
 
 /-!
@@ -467,8 +476,9 @@ private def validateBisectState (state : PersistedState) (commits : Array String
       let validProbe :=
         if !bisect.verifiedBad then
           state.nextIndex == bisect.knownBadIndex
-        else if (state.strategySpec.bind (·.preferMathlibCache)).getD false then
-          (bisectCacheCandidates bounds).contains state.nextIndex
+        else if (state.strategySpec.bind (·.preferCached)).getD false then
+          let radius := (state.strategySpec.bind (·.cacheSearchRadius)).getD defaultCacheSearchRadius
+          (bisectCacheCandidates bounds radius).contains state.nextIndex
         else
           nextBisectProbeIndex? bounds == some state.nextIndex
       if state.nextIndex >= commits.size then

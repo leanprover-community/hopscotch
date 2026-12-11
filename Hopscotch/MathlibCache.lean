@@ -5,19 +5,35 @@ namespace Hopscotch.MathlibCache
 private def isCommitSha (commit : String) : Bool :=
   commit.length == 40 && commit.all fun c => c.isDigit || ('a' ≤ c && c ≤ 'f')
 
+def defaultRevisionEndpoint : String := "https://lakecache.mathlib.org/revisions"
+
+/-- Accept an HTTP(S) endpoint without embedded credentials, query, or fragment. -/
+def normalizeRevisionEndpoint? (url : String) : Option String := do
+  let url := (url.trimAscii.dropEndWhile '/').toString
+  let path ← if url.startsWith "https://" then some (url.drop 8).toString
+    else if url.startsWith "http://" then some (url.drop 7).toString else none
+  let authority := (path.splitOn "/").headD ""
+  if authority.isEmpty || authority.contains '@' || url.contains '?' || url.contains '#' ||
+      url.any Char.isWhitespace then
+    none
+  else
+    some url
+
 /-- Mathlib's revision mapping is published after its artifacts and dependency mappings. -/
-def revisionURL? (commit toolchain : String) : Option String := do
+def revisionURL? (commit toolchain : String)
+    (endpoint : String := defaultRevisionEndpoint) : Option String := do
   let toolchain := toolchain.trimAscii.copy
   if !isCommitSha commit || toolchain.isEmpty || toolchain.any Char.isWhitespace then
     none
   else
+    let endpoint ← normalizeRevisionEndpoint? endpoint
     let slug := (Lake.normalizeToolchain toolchain).map fun c =>
       if c.toNat < 128 && (c.isAlphanum || c == '.' || c == '_' || c == '-') then c else '-'
-    some s!"https://lakecache.mathlib.org/revisions/mathlib4/mathlib/{slug}/{commit}/{commit}.jsonl"
+    some s!"{endpoint}/mathlib4/mathlib/{slug}/{commit}/{commit}.jsonl"
 
 /-- Check the exact SHA and its own toolchain. A miss or a network error is only a
-    scheduling hint. No credentials are sent to either public host. -/
-def isPublished (commit : String) : IO Bool := do
+    scheduling hint. Requests are unauthenticated. -/
+def isPublished (commit : String) (endpoint : String := defaultRevisionEndpoint) : IO Bool := do
   if !isCommitSha commit then return false
   let skipHook ← IO.getEnv "MATHLIB_NO_CACHE_ON_UPDATE"
   let native ← IO.getEnv "MATHLIB_USE_LAKE_CACHE"
@@ -35,12 +51,12 @@ def isPublished (commit : String) : IO Bool := do
         s!"https://raw.githubusercontent.com/leanprover-community/mathlib4/{commit}/lean-toolchain"]
     }
     if toolchain.exitCode != 0 then return false
-    let some url := revisionURL? commit toolchain.stdout | return false
+    let some url := revisionURL? commit toolchain.stdout endpoint | return false
     let discardOutput := if System.Platform.isWindows then "NUL" else "/dev/null"
     let mapping ← IO.Process.output {
       cmd := "curl"
-      args := #["-q", "--head", "--silent", "--max-time", "2",
-        "--output", discardOutput, "--write-out", "%{http_code}", url]
+      args := #["-q", "--head", "--globoff", "--silent", "--max-time", "2",
+        "--output", discardOutput, "--write-out", "%{http_code}", "--", url]
     }
     return mapping.exitCode == 0 && mapping.stdout == "200"
   catch _ =>

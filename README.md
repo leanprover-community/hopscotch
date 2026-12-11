@@ -42,13 +42,19 @@ Binary-searches a commit list to find the exact first failing commit. Useful whe
 
 Bisect validates that the last commit in the range actually fails before starting, but does **not** verify the first commit (it is assumed to be good — typically the currently-pinned rev). The search narrows until `knownGoodIndex` and `knownBadIndex` are adjacent — the commit at `knownBadIndex` is reported as the first failure. If the good endpoint was never actually probed during the search, the summary notes this.
 
-For Mathlib, pass `--prefer-mathlib-cache` to check for published Lake mappings at the
-midpoint and up to two neighbors on either side, within the middle half of the interval.
+For Mathlib, pass `--prefer-cached` to check for published Lake mappings at the
+midpoint and within a configurable radius on either side. The default radius is two.
+Candidates stay in the middle half of the interval.
 Hopscotch uses the nearest cache hit and falls back to the midpoint if none is available.
 For a cache hit, Hopscotch loads the Lake mappings after `lake update` and tries the
 legacy cache if that fetch fails. Downstream builds determine the verdict at each
 probe, and the search ends with adjacent commits in the original list.
-`hopscotch continue` retains the preference and resumes the saved probe.
+`hopscotch continue` retains the cache options and resumes the saved probe.
+
+For a mirror, set `--lake-revision-endpoint` to its revision base URL. The
+option controls the availability checks. Configure Lake's `mathlib-lakecache`
+service with the mirror's revision and artifact endpoints through `LAKE_CONFIG`
+so the builds also read from the mirror.
 
 If the last commit passes during validation — meaning the entire range is good and there is no culprit — bisect exits with an error and suggests using `--keep-last-good`. With that flag, hopscotch instead treats the run as an all-pass result (exit code `0`, summary says "no culprit found") and leaves the lakefile pinned to the last commit.
 
@@ -82,7 +88,9 @@ If any step fails, `hopscotch` stops, records the failure, and exits with code `
 | Flag | Description |
 |------|-------------|
 | `--scan-mode [linear\|bisect]` | Select the scan strategy. `bisect` (default) binary-searches the range; `linear` steps through from oldest to newest. |
-| `--prefer-mathlib-cache` | In a Mathlib bisect, use public Lake mappings to choose a nearby cached probe. Also available as `preferMathlibCache` in the JSON config. |
+| `--prefer-cached` | In a Mathlib bisect, use Lake mappings to choose a nearby cached probe. JSON config field `preferCached`. |
+| `--lake-revision-endpoint URL` | Base URL for mapping checks. Defaults to `https://lakecache.mathlib.org/revisions`. JSON config field `lakeRevisionEndpoint`. |
+| `--cache-search-radius N` | Maximum distance from the midpoint, in commits. Defaults to two. Set zero to check only the midpoint. JSON config field `cacheSearchRadius`. |
 | `--from REF` | First commit to test (exclusive — this commit itself is not tested). Defaults to the SHA in `lake-manifest.json`, falling back to the `rev` field in the lakefile. |
 | `--to REF` | Last commit to test (inclusive). Defaults to the tip of the default branch (`main` or `master`). |
 | `--commits-file PATH` | Load commit list from a file (one SHA per line) instead of fetching from GitHub. Mutually exclusive with `--to`. |
