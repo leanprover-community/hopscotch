@@ -52,6 +52,10 @@ structure RunStrategy where
   verifyOptions : VerifyOptions := {}
   /-- Construct the bump step for a specific version. Called once per probe. -/
   mkBump : String → ProbeStep
+  /-- Check whether an item has a published build cache. Used only for cache-aware bisects. -/
+  cacheAvailable : String → IO Bool := fun _ => pure false
+  /-- Bump step for an item with a published cache, if the strategy can use it. -/
+  mkCachedBump : Option (String → ProbeStep) := none
   /-- Ordered steps to verify the project after bumping. -/
   verify : Array ProbeStep
   /-- Default lower-bound ref for range-mode commit resolution. -/
@@ -72,6 +76,8 @@ structure Config where
   itemSource : ItemSource
   projectDir : System.FilePath := "."
   runMode : RunMode := .linear
+  /-- Prefer nearby commits with published Mathlib Lake artifacts during a dependency bisect. -/
+  preferMathlibCache : Bool := false
   quiet : Bool := false
   allowDirtyWorkspace : Bool := false
   /-- When true, restore the lakefile/toolchain to the last *passing* commit
@@ -115,6 +121,17 @@ def nextBisectProbeIndex? (bounds : BisectBounds) : Option Nat :=
     none
   else
     some <| bounds.knownGoodIndex + (bounds.knownBadIndex - bounds.knownGoodIndex) / 2
+
+/-- Try the midpoint, then up to two neighbors on each side, nearest first.
+    Every candidate leaves at least a quarter of the gap on either side. -/
+def bisectCacheCandidates (bounds : BisectBounds) : Array Nat :=
+  match nextBisectProbeIndex? bounds with
+  | none => #[]
+  | some mid =>
+      let gap := bounds.knownBadIndex - bounds.knownGoodIndex
+      let margin := (gap + 3) / 4
+      #[mid, mid - 1, mid + 1, mid - 2, mid + 2].filter fun i =>
+        bounds.knownGoodIndex + margin ≤ i && i ≤ bounds.knownBadIndex - margin
 
 /-- Update the bisect window after one probe result. -/
 def advanceBisectBounds (bounds : BisectBounds) (probeIndex : Nat)

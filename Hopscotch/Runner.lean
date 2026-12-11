@@ -42,7 +42,14 @@ private def nukeLakeDir (paths : Paths) : IO Unit := do
     else
       IO.FS.removeFile entry.path
 
-/-- After the search completes, apply `mkBump` so the local lakefile/toolchain
+private def bumpStepFor (config : Config) (commit : String) : IO ProbeStep := do
+  if config.preferMathlibCache && config.runMode == .bisect then
+    if let some mkCachedBump := config.strategy.mkCachedBump then
+      if ← config.strategy.cacheAvailable commit then
+        return mkCachedBump commit
+  return config.strategy.mkBump commit
+
+/-- After the search completes, apply the bump step so the local lakefile/toolchain
     reflects the desired endpoint.  Failure is non-fatal: the search result is
     already saved; we just emit a warning.
 
@@ -54,7 +61,7 @@ private def nukeLakeDir (paths : Paths) : IO Unit := do
     timestamped or indexed path instead. -/
 private def restoreTo (config : Config) (paths : Paths) (commit : String)
     (emit : ConsoleStyle → String → IO Unit) : IO Unit := do
-  let bumpStep := config.strategy.mkBump commit
+  let bumpStep ← bumpStepFor config commit
   -- Fixed log path: safe because restoreTo is called at most once per run (see note above).
   let logPath := paths.logsDir / "restore.log"
   let ok ← bumpStep.run paths.projectDir logPath config.quiet
@@ -179,6 +186,7 @@ private def runProbe (config : Config) (paths : Paths) (base : PersistedState)
     nukeLakeDir paths
   -- Bump phase: apply the version then fetch. Skipped when resuming mid-verify.
   if !resumingVerify then
+    let bumpStep ← bumpStepFor config commit
     let _ ← saveState paths config.resultsJsonPath <| buildRunningState base index commit (some bumpStep.stage)
     let bumpLogPath := State.logPath paths namePrefix commit bumpStep.stage
     emit .running s!"[{← nowUtcString}] Running {bumpStep.label}"
@@ -305,14 +313,11 @@ Implements the binary search loop described in `Hopscotch.Runner.StateMachine`:
 2. Check that the working tree is clean (unless `allowDirtyWorkspace` is set).
    Bisect restores only `lean-toolchain` between probes; uncommitted source-file
    changes persist across the entire search and would corrupt every probe result.
-3. Determine the next probe index:
-   - If `stage` is set: mid-step resume; reuse the saved `nextIndex`.
-   - If `verifiedBad` is false: probe the bad endpoint first.
-   - Otherwise: probe the midpoint `nextBisectProbeIndex?`.
-   - If no midpoint (bounds adjacent): resolve with `buildBisectResolvedState`.
+3. Run the saved probe index. A new session starts at the bad endpoint.
 4. Run `runProbe`. On success narrow from the good side; on failure narrow from
    the bad side. Update `BisectState.probeResults` for the cached result.
-5. Recurse via `loop` until the bounds are adjacent.
+5. Choose and save the next pivot, preferring cached commits near the midpoint
+   when configured. Resolve with `buildBisectResolvedState` once the bounds are adjacent.
 
 Declared `partial` because Lean cannot prove termination of the recursive bisect
 loop from the type alone; termination is guaranteed by the invariant that each
@@ -348,29 +353,17 @@ private partial def runBisect (config : Config) (paths : Paths) (commits : Array
   let rec loop (state : PersistedState) : IO RunResult := do
     let some bisect := state.bisect
       | throw <| IO.userError "stored bisect state is missing bisect metadata"
-    let probeIndex ←
-      if state.stage.isSome then
-        pure state.nextIndex          -- resuming mid-stage: reuse the index already saved
-      else if !bisect.verifiedBad then
-        pure bisect.knownBadIndex     -- bad endpoint not yet confirmed: verify it first
-      else
-        match nextBisectProbeIndex? (bisectBounds bisect) with
-        | some index => pure index    -- normal bisect: probe the midpoint
-        | none =>
-            match knownBadFailureResult? bisect with
-            | some failure =>
-                let resolved ← attachProposedFixes config paths
-                  (buildBisectResolvedState state commits bisect failure) emit failure.buildLog
-                let (_, summary) ← saveState paths config.resultsJsonPath resolved
-                if let some lp := failure.logPath then copyCulpritLog paths lp
-                return { exitCode := 1, summary := summary, summaryPath := paths.summaryPath }
-            | none =>
-                throw <| IO.userError "stored bisect state is missing the failing probe result"
+    let probeIndex := state.nextIndex
     let commit := commits[probeIndex]!
-    -- After updating bisect bounds: loop with the next midpoint, or resolve if bounds are adjacent.
+    -- Save the pivot before starting its bump so a resume keeps the same commit.
     let advanceOrResolve (base : PersistedState) (updatedBisect : BisectState) : IO RunResult := do
-      match nextBisectProbeIndex? (bisectBounds updatedBisect) with
-      | some nextIndex =>
+      let bounds := bisectBounds updatedBisect
+      match nextBisectProbeIndex? bounds with
+      | some midpoint =>
+          let cached ← if config.preferMathlibCache then
+            (bisectCacheCandidates bounds).findM? fun i => config.strategy.cacheAvailable commits[i]!
+          else pure none
+          let nextIndex := cached.getD midpoint
           let saved ← saveState paths config.resultsJsonPath <| buildBisectSearchState base commits updatedBisect nextIndex
           loop saved.1
       | none =>
@@ -517,6 +510,18 @@ def run (config : Config) (output : String → IO Unit := IO.println)
 
   ensureLakefile paths
   ensureDirs paths
+
+  -- Reuse a lookup for the selected pivot and when restoring a tested endpoint.
+  let config ← if config.preferMathlibCache && config.runMode == .bisect then
+    let checked ← IO.mkRef ({} : Std.HashMap String Bool)
+    let cacheAvailable := config.strategy.cacheAvailable
+    pure { config with strategy := { config.strategy with cacheAvailable := fun commit => do
+      if let some hit := (← checked.get)[commit]? then
+        return hit
+      let hit ← cacheAvailable commit
+      checked.modify (·.insert commit hit)
+      return hit } }
+  else pure config
 
   let result ← match config.runMode with
     | .linear => runAdvance config paths commits lowerBoundRef emit

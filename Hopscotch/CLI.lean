@@ -18,7 +18,8 @@ def depUsage : String :=
   "[--git-url URL] [--project-dir DIR] [--quiet] [--allow-dirty-workspace] " ++
   "[--keep-last-good] [--test] [--lint] " ++
   "[--build-args ARGS] [--test-args ARGS] [--lint-args ARGS] " ++
-  "[--no-auto-fix] [--scan-mode [linear|bisect]] [--results-json PATH] [--config-file PATH]"
+  "[--no-auto-fix] [--scan-mode [linear|bisect]] [--prefer-mathlib-cache] " ++
+  "[--results-json PATH] [--config-file PATH]"
 
 /-- Shared usage text for `hopscotch toolchain`. -/
 def toolchainUsage : String :=
@@ -68,6 +69,7 @@ private structure DepConfigFile where
   gitUrl : Option String := none
   fromRef : Option String := none
   autoFix : Option Bool := none
+  preferMathlibCache : Option Bool := none
   deriving FromJson, Inhabited
 
 /-- Config file options for the `toolchain` subcommand. All fields are optional;
@@ -134,6 +136,7 @@ private structure DepParseState where
   gitUrl : Option String := none
   projectDir : Option System.FilePath := none
   runMode : RunMode := .bisect
+  preferMathlibCache : Bool := false
   quiet : Bool := false
   allowDirtyWorkspace : Option Bool := none
   keepLastGood : Option Bool := none
@@ -187,6 +190,8 @@ private def parseDepOptions (state : DepParseState) (args : List String) : IO De
       parseDepOptions { state with runMode := .bisect } rest
   | "--scan-mode" :: "linear" :: rest =>
       parseDepOptions { state with runMode := .linear } rest
+  | "--prefer-mathlib-cache" :: rest =>
+      parseDepOptions { state with preferMathlibCache := true } rest
   | _ =>
       throw <| IO.userError depUsage
 
@@ -233,6 +238,7 @@ private def buildDepConfig (availableFixes : Array AutoFix.Fix)
     itemSource := itemSource
     projectDir := projectDir
     runMode := state.runMode
+    preferMathlibCache := state.preferMathlibCache || cfg.preferMathlibCache.getD false
     quiet := state.quiet
     allowDirtyWorkspace := allowDirtyWorkspace
     keepLastGood := keepLastGood
@@ -445,6 +451,7 @@ private def buildContinueConfig (availableFixes : Array AutoFix.Fix)
     itemSource := Runner.ItemSource.range none none none
     projectDir := projectDir
     runMode := persisted.runMode
+    preferMathlibCache := spec.preferMathlibCache.getD false
     quiet := st.quiet
     allowDirtyWorkspace := st.allowDirtyWorkspace
     keepLastGood := st.keepLastGood

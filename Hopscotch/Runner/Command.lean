@@ -1,6 +1,7 @@
 import Hopscotch.Runner.Types
 import Hopscotch.LakefileProcessor
 import Hopscotch.GitHub
+import Hopscotch.MathlibCache
 import Hopscotch.Util
 
 namespace Hopscotch.Runner
@@ -56,9 +57,10 @@ The log file is updated incrementally while the command runs. Console mirroring 
 enabled unless `quiet = true`.
 -/
 private def runCommand (lakeCommand : String) (projectDir logPath : System.FilePath)
-    (args : Array String) (quiet : Bool) : IO CommandResult := do
+    (args : Array String) (quiet : Bool) (extraEnv : Array (String × Option String) := #[])
+    (append : Bool := false) : IO CommandResult := do
   ensureParentDir logPath
-  IO.FS.writeFile logPath ""
+  unless append do IO.FS.writeFile logPath ""
   let (cmd, resolvedArgs) ← buildCommand lakeCommand projectDir args
   let child ← IO.Process.spawn {
     cmd := cmd
@@ -67,7 +69,7 @@ private def runCommand (lakeCommand : String) (projectDir logPath : System.FileP
     stdin := .null
     stdout := .piped
     stderr := .piped
-    env := secretScrubEnv
+    env := secretScrubEnv ++ extraEnv
   }
   -- Read stdout and stderr concurrently; sequential reading could deadlock
   -- if one pipe fills while the process waits to write to the other.
@@ -131,6 +133,29 @@ def mkVerifySteps (lakeCommand : String) (opts : VerifyOptions) : Array ProbeSte
         then #[lakeVerifyStep lakeCommand "lint" .lint (driverCheck := true) (extraArgs := opts.lintArgs)]
         else #[])
 
+private def lakeBumpStep (dependencyName lakeCommand version : String)
+    (native : Bool := false) : ProbeStep := {
+  stage := .bump
+  label := s!"lake update {dependencyName}" ++ if native then " (Lake cache)" else ""
+  run := fun projectDir logPath quiet => do
+    LakefileProcessor.rewriteAny projectDir dependencyName version
+    let updateEnv := if native then #[("MATHLIB_NO_CACHE_ON_UPDATE", some "1")] else #[]
+    let result ← runCommand lakeCommand projectDir logPath #["update", dependencyName] quiet updateEnv
+    if result.exitCode != 0 then return false
+    if native then
+      -- Outside the update hook a vanished mapping cannot make the dependency update fail.
+      -- Re-read lean-toolchain after the update. Load mappings for on-demand artifact reads.
+      let result ← runCommand lakeCommand projectDir logPath
+        #["exe", "cache", "get", "--lake-cache", "Mathlib"] quiet (append := true)
+      if result.exitCode != 0 then
+        emitLine "Lake cache fetch failed. Trying the legacy cache.\n" logPath quiet
+        let legacy ← runCommand lakeCommand projectDir logPath #["exe", "cache", "get"] quiet
+          (extraEnv := #[("MATHLIB_USE_LAKE_CACHE", none)]) (append := true)
+        if legacy.exitCode != 0 then
+          emitLine "Legacy cache fetch failed. Continuing with the build.\n" logPath quiet
+    return true
+}
+
 /--
 Build the default lakefile-based run strategy.
 
@@ -141,19 +166,16 @@ the new version. The verify array is assembled from `opts` (`lake build`, plus `
 fails the probe.
 -/
 def lakefileStrategy (dependencyName lakeCommand : String)
-    (opts : VerifyOptions := {}) : RunStrategy := {
+    (opts : VerifyOptions := {}) : RunStrategy :=
+  let mathlib := dependencyName == "mathlib" || dependencyName == "leanprover-community/mathlib"
+  {
   scope := dependencyName
   kind := .dep
   verifyOptions := opts
-  mkBump := fun version => {
-    stage := .bump
-    label := s!"lake update {dependencyName}"
-    run := fun projectDir logPath quiet => do
-      LakefileProcessor.rewriteAny projectDir dependencyName version
-      let result ← runCommand lakeCommand projectDir logPath
-        #["update", dependencyName] quiet
-      return result.exitCode == 0
-  }
+  mkBump := fun version => lakeBumpStep dependencyName lakeCommand version
+  cacheAvailable := if mathlib then MathlibCache.isPublished else fun _ => pure false
+  mkCachedBump := if mathlib then some (fun version =>
+    lakeBumpStep dependencyName lakeCommand version (native := true)) else none
   verify := mkVerifySteps lakeCommand opts
   defaultFromRef := fun projectDir => do
     -- Prefer the manifest's resolved SHA over the lakefile's `rev` field: the

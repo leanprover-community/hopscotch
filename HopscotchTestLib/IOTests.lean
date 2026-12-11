@@ -399,6 +399,52 @@ private def «bisect resumes interrupted midpoint probe» : IO Unit := do
     assertEq ["build:good2", "update:good3", "build:good3", "update:badbuild4"] calls
       "resumed bisect runs should reuse cached probes and restart the interrupted midpoint at the saved stage, then restore the culprit commit"
 
+private def «bisect resumes the selected cached pivot and keeps adjacent bounds» : IO Unit := do
+  withTempDir "hopscotch-cache-pivot" fun dir => do
+    let projectDir := dir / "downstream"
+    let commits := dir / "commits.txt"
+    makeDownstreamProject projectDir
+    IO.FS.writeFile commits
+      "good0\ngood1\ngood2\ngood3\ngood4\nbadbuild5\nbadbuild6\nbadbuild7\nbadbuild8\n"
+    configureMockLake projectDir "fail-build"
+    let strategy := Runner.lakefileStrategy "batteries" (← mockLakeCommand)
+    let config : Runner.Config := {
+      itemSource := .file commits
+      projectDir := projectDir
+      strategy := { strategy with cacheAvailable := fun rev => pure (rev == "badbuild5") }
+      runMode := .bisect
+      preferMathlibCache := true
+      quiet := true
+    }
+    let paths ← State.mkPaths projectDir
+    try
+      let _ ← Runner.run config fun line => do
+        if line.contains "Attempting commit badbuild5" then
+          throw <| IO.userError "simulated interruption"
+      fail "the cached neighbor should be attempted before the midpoint"
+    catch error =>
+      assertContains "simulated interruption" error.toString
+        "the chosen neighbor should be reached before restarting"
+
+    let interrupted ← loadState paths.statePath
+    assertEq 5 interrupted.nextIndex "cache hit should select the neighbor over the midpoint"
+    assertEq none interrupted.stage "the preferred pivot should be saved before its first step"
+    match ← CLI.parseArgs #[] ["continue", "--project-dir", projectDir.toString] with
+    | .run resumed => assertTrue resumed.preferMathlibCache "continue should recover the cache preference"
+    | _ => fail "continue should produce a run"
+
+    IO.FS.writeFile (mockLakeCallsPath projectDir) ""
+    let result ← Runner.run { config with strategy } ignoreOutput
+    assertEq 1 result.exitCode "the resumed session should find the failure boundary"
+    let calls := (← IO.FS.readFile (mockLakeCallsPath projectDir)).splitOn "\n"
+    assertEq ["update:badbuild5", "build:badbuild5"] (calls.take 2)
+      "the saved pivot should be used even after the cache hit disappears"
+    let resolved ← loadState paths.statePath
+    assertEq (some "good4") resolved.lastSuccessfulCommit "preserve the exact last good commit"
+    assertEq (some "badbuild5") resolved.currentCommit "preserve the exact first bad commit"
+    let some bisect := resolved.bisect | fail "the result should have bisect bounds"
+    assertEq (bisect.knownGoodIndex + 1) bisect.knownBadIndex "the resolved bounds must be adjacent"
+
 /-- Scenario: bisect aborts if the supplied bad endpoint no longer fails on re-verification
     (without --keep-last-good). -/
 private def «bisect rejects successful bad endpoint» : IO Unit := do
@@ -1176,6 +1222,7 @@ def suite : TestSuite := #[
   test_case «bisect resets toolchain between probes»,
   test_case «bisect treats update failures as bad»,
   test_case «bisect resumes interrupted midpoint probe»,
+  test_case «bisect resumes the selected cached pivot and keeps adjacent bounds»,
   test_case «bisect rejects successful bad endpoint»,
   test_case «bisect all-pass with keep-last-good»,
   test_case «reject mode switch on resume»,

@@ -1,4 +1,5 @@
 import HopscotchTestLib.TestUtil
+import Hopscotch.MathlibCache
 
 open Hopscotch
 open Hopscotch.State
@@ -316,6 +317,25 @@ private def «bisect 2-element list is immediately resolved» : IO Unit := do
   let bounds : Runner.BisectBounds := { knownGoodIndex := 0, knownBadIndex := 1 }
   assertEq (none : Option Nat) (Runner.nextBisectProbeIndex? bounds)
     "adjacent bisect bounds should return none — no midpoint probe needed"
+  assertEq #[] (Runner.bisectCacheCandidates bounds) "an adjacent window has no cache candidates"
+
+private def «cache candidates stay near the midpoint» : IO Unit := do
+  assertEq #[110, 109, 111, 108, 112]
+    (Runner.bisectCacheCandidates { knownGoodIndex := 100, knownBadIndex := 120 })
+    "try the midpoint before its closest neighbors"
+  assertEq #[12, 13]
+    (Runner.bisectCacheCandidates { knownGoodIndex := 10, knownBadIndex := 15 })
+    "retain the middle half when there are fewer candidates"
+  assertEq #[1] (Runner.bisectCacheCandidates { knownGoodIndex := 0, knownBadIndex := 2 })
+    "use only the interior commit when the bounds are two apart"
+
+private def «Lake mapping URL uses the commit and normalized toolchain» : IO Unit := do
+  let sha := String.ofList (List.replicate 40 'a')
+  assertEq
+    (some s!"https://lakecache.mathlib.org/revisions/mathlib4/mathlib/leanprover-lean4-v4.37.0-rc2/{sha}/{sha}.jsonl")
+    (MathlibCache.revisionURL? sha "v4.37.0-rc2\n") "use the full SHA twice and normalize release aliases"
+  assertEq none (MathlibCache.revisionURL? "master" "v4.37.0-rc2")
+    "only full immutable revisions can be probed"
 
 def suite : TestSuite := #[
   test_case «commit list normalization»,
@@ -331,7 +351,9 @@ def suite : TestSuite := #[
   test_case «CRLF line endings in item list are normalized»,
   test_case «CR-only line endings in item list are normalized»,
   test_case «GitHub API error detection requires both message and documentation_url»,
-  test_case «bisect 2-element list is immediately resolved»
+  test_case «bisect 2-element list is immediately resolved»,
+  test_case «cache candidates stay near the midpoint»,
+  test_case «Lake mapping URL uses the commit and normalized toolchain»
 ]
 
 end HopscotchTestLib.BehaviorTests
