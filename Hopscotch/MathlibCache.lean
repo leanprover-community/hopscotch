@@ -1,3 +1,4 @@
+import Lake.Config.InstallPath
 import Lake.Util.Version
 
 namespace Hopscotch.MathlibCache
@@ -31,6 +32,13 @@ def revisionURL? (commit toolchain : String)
       if c.toNat < 128 && (c.isAlphanum || c == '.' || c == '_' || c == '-') then c else '-'
     some s!"{endpoint}/mathlib4/mathlib/{slug}/{commit}/{commit}.jsonl"
 
+/-- Use Lake's parser for its flags and Mathlib's narrower syntax for its opt-out. -/
+def nativeCacheEnabled (native noCache artifactCache cacheDir : Option String) : Bool :=
+  let native := native.map fun s => s.trimAscii.copy.toLower
+  native != some "0" && native != some "false" &&
+    noCache.bind Lake.envToBool? != some true &&
+    artifactCache.bind Lake.envToBool? != some false && cacheDir != some ""
+
 /-- Check the exact SHA and its own toolchain. A miss or a network error is only a
     scheduling hint. Requests are unauthenticated. -/
 def isPublished (commit : String) (endpoint : String := defaultRevisionEndpoint) : IO Bool := do
@@ -40,9 +48,7 @@ def isPublished (commit : String) (endpoint : String := defaultRevisionEndpoint)
   let noCache ← IO.getEnv "LAKE_NO_CACHE"
   let artifactCache ← IO.getEnv "LAKE_ARTIFACT_CACHE"
   let cacheDir ← IO.getEnv "LAKE_CACHE_DIR"
-  if skipHook == some "1" || native == some "0" || native == some "false" ||
-      noCache == some "1" || noCache == some "true" ||
-      artifactCache == some "0" || artifactCache == some "false" || cacheDir == some "" then
+  if skipHook == some "1" || !nativeCacheEnabled native noCache artifactCache cacheDir then
     return false
   try
     let toolchain ← IO.Process.output {

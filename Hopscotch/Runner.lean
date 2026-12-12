@@ -44,9 +44,9 @@ private def nukeLakeDir (paths : Paths) : IO Unit := do
 
 private def bumpStepFor (config : Config) (commit : String) : IO ProbeStep := do
   if config.preferCached && config.runMode == .bisect then
-    if let some mkCachedBump := config.strategy.mkCachedBump then
-      if ← config.strategy.cacheAvailable config.lakeRevisionEndpoint commit then
-        return mkCachedBump commit
+    if let some mkCacheAwareBump := config.strategy.mkCacheAwareBump then
+      let hit ← config.strategy.cacheAvailable config.lakeRevisionEndpoint commit
+      return mkCacheAwareBump commit hit
   return config.strategy.mkBump commit
 
 /-- After the search completes, apply the bump step so the local lakefile/toolchain

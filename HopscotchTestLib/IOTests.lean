@@ -399,6 +399,34 @@ private def «bisect resumes interrupted midpoint probe» : IO Unit := do
     assertEq ["build:good2", "update:good3", "build:good3", "update:badbuild4"] calls
       "resumed bisect runs should reuse cached probes and restart the interrupted midpoint at the saved stage, then restore the culprit commit"
 
+private def «cache misses and failed downloads cannot move the bisect boundary» : IO Unit := do
+  withTempDir "hopscotch-cache-miss" fun dir => do
+    let projectDir := dir / "downstream"
+    let commits := dir / "commits.txt"
+    makeDownstreamProject projectDir
+    let lakefile := projectDir / "lakefile.toml"
+    IO.FS.writeFile lakefile ((← IO.FS.readFile lakefile).replace "batteries" "mathlib")
+    IO.FS.writeFile commits "good0\ngood1\nbadbuild2\n"
+    configureMockLake projectDir "fail-cache"
+    let strategy := Runner.lakefileStrategy "mathlib" (← mockLakeCommand)
+    let result ← Runner.run {
+      itemSource := .file commits
+      projectDir := projectDir
+      strategy := { strategy with cacheAvailable := fun _ rev => pure (rev == "badbuild2") }
+      runMode := .bisect
+      preferCached := true
+      quiet := true
+    } ignoreOutput
+    assertEq 1 result.exitCode "the final build should fail"
+    let state ← loadState (← State.mkPaths projectDir).statePath
+    assertEq (some "good1") state.lastSuccessfulCommit "the uncached midpoint should build"
+    assertEq (some "badbuild2") state.currentCommit "only the endpoint fails to build"
+    let args := (← IO.FS.readFile (mockLakeArgsPath projectDir)).trimAscii.copy.splitOn "\n"
+    let native := "exe:cache get --lake-cache Mathlib"
+    let legacy := "exe:cache get"
+    assertEq ["update:", native, legacy, "build:", "update:", legacy, "build:",
+      "update:", native, legacy] args "try native only on a hit and clear the override for legacy"
+
 private def «bisect resumes the selected cached pivot and keeps adjacent bounds» : IO Unit := do
   withTempDir "hopscotch-cache-pivot" fun dir => do
     let projectDir := dir / "downstream"
@@ -1229,6 +1257,7 @@ def suite : TestSuite := #[
   test_case «bisect resets toolchain between probes»,
   test_case «bisect treats update failures as bad»,
   test_case «bisect resumes interrupted midpoint probe»,
+  test_case «cache misses and failed downloads cannot move the bisect boundary»,
   test_case «bisect resumes the selected cached pivot and keeps adjacent bounds»,
   test_case «bisect rejects successful bad endpoint»,
   test_case «bisect all-pass with keep-last-good»,

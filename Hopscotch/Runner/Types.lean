@@ -54,8 +54,8 @@ structure RunStrategy where
   mkBump : String → ProbeStep
   /-- Check whether an item has a published build cache. Used only for cache-aware bisects. -/
   cacheAvailable : (revisionEndpoint : Option String) → String → IO Bool := fun _ _ => pure false
-  /-- Bump step for an item with a published cache, if the strategy can use it. -/
-  mkCachedBump : Option (String → ProbeStep) := none
+  /-- Keep optional cache fetches separate from the update on both hits and misses. -/
+  mkCacheAwareBump : Option (String → Bool → ProbeStep) := none
   /-- Ordered steps to verify the project after bumping. -/
   verify : Array ProbeStep
   /-- Default lower-bound ref for range-mode commit resolution. -/

@@ -133,26 +133,35 @@ def mkVerifySteps (lakeCommand : String) (opts : VerifyOptions) : Array ProbeSte
         then #[lakeVerifyStep lakeCommand "lint" .lint (driverCheck := true) (extraArgs := opts.lintArgs)]
         else #[])
 
+private inductive CacheMode where
+  | hook
+  | native
+  | legacy
+  deriving BEq
+
 private def lakeBumpStep (dependencyName lakeCommand version : String)
-    (native : Bool := false) : ProbeStep := {
+    (cacheMode : CacheMode := .hook) : ProbeStep := {
   stage := .bump
-  label := s!"lake update {dependencyName}" ++ if native then " (Lake cache)" else ""
+  label := s!"lake update {dependencyName}" ++ if cacheMode == .native then " (Lake cache)" else ""
   run := fun projectDir logPath quiet => do
     LakefileProcessor.rewriteAny projectDir dependencyName version
-    let updateEnv := if native then #[("MATHLIB_NO_CACHE_ON_UPDATE", some "1")] else #[]
+    -- On a miss the inherited hook could still request a missing native mapping
+    -- and turn a successful update into a false failing probe.
+    let updateEnv := if cacheMode == .hook then #[] else #[("MATHLIB_NO_CACHE_ON_UPDATE", some "1")]
     let result ← runCommand lakeCommand projectDir logPath #["update", dependencyName] quiet updateEnv
     if result.exitCode != 0 then return false
-    if native then
-      -- Outside the update hook a vanished mapping cannot make the dependency update fail.
+    if cacheMode == .hook || (← IO.getEnv "MATHLIB_NO_CACHE_ON_UPDATE") == some "1" then
+      return true
+    if cacheMode == .native then
       -- Re-read lean-toolchain after the update. Load mappings for on-demand artifact reads.
       let result ← runCommand lakeCommand projectDir logPath
         #["exe", "cache", "get", "--lake-cache", "Mathlib"] quiet (append := true)
-      if result.exitCode != 0 then
-        emitLine "Lake cache fetch failed. Trying the legacy cache.\n" logPath quiet
-        let legacy ← runCommand lakeCommand projectDir logPath #["exe", "cache", "get"] quiet
-          (extraEnv := #[("MATHLIB_USE_LAKE_CACHE", none)]) (append := true)
-        if legacy.exitCode != 0 then
-          emitLine "Legacy cache fetch failed. Continuing with the build.\n" logPath quiet
+      if result.exitCode == 0 then return true
+      emitLine "Lake cache fetch failed. Trying the legacy cache.\n" logPath quiet
+    let legacy ← runCommand lakeCommand projectDir logPath #["exe", "cache", "get"] quiet
+      (extraEnv := #[("MATHLIB_USE_LAKE_CACHE", none)]) (append := true)
+    if legacy.exitCode != 0 then
+      emitLine "Legacy cache fetch failed. Continuing with the build.\n" logPath quiet
     return true
 }
 
@@ -176,8 +185,8 @@ def lakefileStrategy (dependencyName lakeCommand : String)
   cacheAvailable := fun endpoint commit =>
     if mathlib then MathlibCache.isPublished commit (endpoint.getD MathlibCache.defaultRevisionEndpoint)
     else pure false
-  mkCachedBump := if mathlib then some (fun version =>
-    lakeBumpStep dependencyName lakeCommand version (native := true)) else none
+  mkCacheAwareBump := if mathlib then some (fun version hit =>
+    lakeBumpStep dependencyName lakeCommand version (if hit then .native else .legacy)) else none
   verify := mkVerifySteps lakeCommand opts
   defaultFromRef := fun projectDir => do
     -- Prefer the manifest's resolved SHA over the lakefile's `rev` field: the

@@ -46,8 +46,11 @@ For Mathlib, pass `--prefer-cached` to check for published Lake mappings at the
 midpoint and within a configurable radius on either side. The default radius is five.
 Candidates stay in the middle half of the interval.
 Hopscotch uses the nearest cache hit and falls back to the midpoint if none is available.
-For a cache hit, Hopscotch loads the Lake mappings after `lake update` and tries the
-legacy cache if that fetch fails. Downstream builds determine the verdict at each
+Hopscotch runs cache commands separately after a successful `lake update`.
+It loads the Lake mappings on a hit and tries the legacy cache on a miss or a
+failed fetch. If both caches fail, the build still runs.
+`MATHLIB_NO_CACHE_ON_UPDATE=1` skips both checks and fetches.
+Downstream builds determine the verdict at each
 probe, and the search ends with adjacent commits in the original list.
 `hopscotch continue` retains the cache options and resumes the saved probe.
 

@@ -333,6 +333,17 @@ private def «cache candidates stay near the midpoint» : IO Unit := do
   assertEq #[8, 7, 9, 6, 10, 5, 11, 4, 12] (Runner.bisectCacheCandidates bounds 20)
     "a larger radius still stays inside the middle half"
 
+private def «native cache honors Lake and Mathlib flags» : IO Unit := do
+  let enabled := MathlibCache.nativeCacheEnabled
+  assertTrue (enabled none none none none) "default settings should allow native cache checks"
+  assertTrue (enabled (some "1") (some "off") (some "yes") none) "explicitly enabled"
+  for flag in ["0", "N", "no", "f", "FALSE", "Off"] do
+    assertEq false (enabled none none (some flag) none) s!"LAKE_ARTIFACT_CACHE={flag}"
+  for flag in ["1", "Y", "yes", "t", "TRUE", "On"] do
+    assertEq false (enabled none (some flag) none none) s!"LAKE_NO_CACHE={flag}"
+  assertEq false (enabled (some " False ") none none none) "Mathlib opt-out"
+  assertEq false (enabled none none none (some "")) "empty cache directory"
+
 private def «Lake mapping URL uses the commit and normalized toolchain» : IO Unit := do
   let sha := String.ofList (List.replicate 40 'a')
   assertEq
@@ -363,6 +374,7 @@ def suite : TestSuite := #[
   test_case «GitHub API error detection requires both message and documentation_url»,
   test_case «bisect 2-element list is immediately resolved»,
   test_case «cache candidates stay near the midpoint»,
+  test_case «native cache honors Lake and Mathlib flags»,
   test_case «Lake mapping URL uses the commit and normalized toolchain»
 ]
 
