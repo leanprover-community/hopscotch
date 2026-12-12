@@ -70,14 +70,14 @@ the two indices are adjacent, at which point the exact boundary is known.
   .------------------------------------------------------------.
   |  BINARY SEARCH LOOP                                        |
   |                                                            |
-  |  mid = knownGoodIndex + (knownBadIndex - knownGoodIndex)/2 |
+  |  choose and save an interior pivot near the midpoint      |
   |                                                            |
   |  knownBadIndex == knownGoodIndex + 1 (adjacent)            |
   |    '----------------------------------------------------> Failed
   |                                                            |  (boundary known)
-  |  probe commits[mid]:                                       |
-  |    success  -->  knownGoodIndex = mid  -->  loop           |
-  |    failure  -->  knownBadIndex  = mid  -->  loop           |
+  |  probe commits[pivot]:                                     |
+  |    success  -->  knownGoodIndex = pivot  -->  loop         |
+  |    failure  -->  knownBadIndex  = pivot  -->  loop         |
   '------------------------------------------------------------'
 ```
 
@@ -226,10 +226,10 @@ def advanceAfterSuccess (base : PersistedState) (commits : Array String) (index 
   }
 
 /--
-Transition to `Running` with updated bisect bounds and the next midpoint selected.
+Transition to `Running` with updated bisect bounds and the next probe selected.
 
 Called after each successful probe (advancing `knownGoodIndex`) or failing probe
-(narrowing `knownBadIndex`), before the loop picks the next midpoint.
+(narrowing `knownBadIndex`), before the loop runs the selected probe.
 -/
 def buildBisectSearchState (base : PersistedState) (commits : Array String)
     (bisect : BisectState) (nextIndex : Nat) : PersistedState :=
@@ -346,14 +346,17 @@ private def mkInitialBisectState (paths : Paths) (strategyScope : String)
 
 /-- Derive the serializable `StrategySpec` for a run from its strategy, so a later
     `hopscotch continue` can rebuild it. -/
-private def strategySpecOf (strategy : RunStrategy) : StrategySpec :=
-  let opts := strategy.verifyOptions
-  { kind := strategy.kind
+private def strategySpecOf (config : Config) : StrategySpec :=
+  let opts := config.strategy.verifyOptions
+  { kind := config.strategy.kind
     runTest := opts.runTest
     runLint := opts.runLint
     buildArgs := opts.buildArgs
     testArgs := opts.testArgs
-    lintArgs := opts.lintArgs }
+    lintArgs := opts.lintArgs
+    preferCached := if config.preferCached then some true else none
+    lakeRevisionEndpoint := config.lakeRevisionEndpoint
+    cacheSearchRadius := if config.preferCached then some config.cacheSearchRadius else none }
 
 /--
 Load persisted state for this checkout or create the initial state for a fresh run.
@@ -365,7 +368,7 @@ original run.
 def loadInitialState (paths : Paths) (config : Config)
     (commits : Array String) (lowerBoundRef : Option String) : IO PersistedState := do
   let verifySteps := config.strategy.verify.map (·.label)
-  let strategySpec := strategySpecOf config.strategy
+  let strategySpec := strategySpecOf config
   match ← State.load? paths with
   | none =>
       match config.runMode with
@@ -391,6 +394,16 @@ def loadInitialState (paths : Paths) (config : Config)
       if state.runMode != config.runMode then
         throw <| IO.userError
           "run mode changed since the last run; delete .lake/hopscotch/ to start over"
+      if (state.strategySpec.bind (·.preferCached)).getD false != config.preferCached then
+        throw <| IO.userError
+          "cache preference changed since the last run; use hopscotch continue or start over"
+      if state.strategySpec.bind (·.lakeRevisionEndpoint) != config.lakeRevisionEndpoint then
+        throw <| IO.userError
+          "Lake revision endpoint changed since the last run; use hopscotch continue or start over"
+      if config.preferCached &&
+          (state.strategySpec.bind (·.cacheSearchRadius)).getD defaultCacheSearchRadius != config.cacheSearchRadius then
+        throw <| IO.userError
+          "cache search radius changed since the last run; use hopscotch continue or start over"
       return state
 
 /-!
@@ -432,12 +445,9 @@ Assert the structural invariants of a persisted bisect-mode state.
 Checks all three reachable statuses against the bisect diagram:
 - `stopped`: bounds must be exactly adjacent (`knownBadIndex == knownGoodIndex + 1`)
   and `nextIndex`/`currentCommit` must point at `knownBadIndex`.
-- `running`: `nextIndex` must equal the expected probe index, which is determined by
-  the stage of the loop:
-    - `stage` is set → mid-step resume; `nextIndex` was already written.
-    - `verifiedBad` is false → still verifying the bad endpoint; expect `knownBadIndex`.
-    - Otherwise → normal midpoint; expect `nextBisectProbeIndex?`.
-- `fullySuccessful`: never valid in bisect mode (the loop always ends in `stopped`).
+- `running`: `nextIndex` must point at the unverified bad endpoint or an eligible
+  pivot. The saved index is reused even if cache availability changes.
+- `fullySuccessful`: the final commit passed and `--keep-last-good` was enabled.
 -/
 private def validateBisectState (state : PersistedState) (commits : Array String) : IO Unit := do
   let some bisect := state.bisect
@@ -463,22 +473,19 @@ private def validateBisectState (state : PersistedState) (commits : Array String
       if state.currentCommit != commits[bisect.knownBadIndex]? then
         throw <| IO.userError "stored bisect failure currentCommit does not match knownBadIndex"
   | .running =>
-      let expectedIndex ←
-        if state.stage.isSome then
-          pure state.nextIndex          -- resuming mid-stage
-        else if !bisect.verifiedBad then
-          pure bisect.knownBadIndex     -- bad endpoint not yet confirmed
+      let validProbe :=
+        if !bisect.verifiedBad then
+          state.nextIndex == bisect.knownBadIndex
+        else if (state.strategySpec.bind (·.preferCached)).getD false then
+          let radius := (state.strategySpec.bind (·.cacheSearchRadius)).getD defaultCacheSearchRadius
+          (bisectCacheCandidates bounds radius).contains state.nextIndex
         else
-          match nextBisectProbeIndex? bounds with
-          | some index => pure index    -- normal bisect midpoint
-          | none =>
-              throw <| IO.userError
-                "stored bisect state is running even though the boundary is already resolved"
-      if expectedIndex >= commits.size then
+          nextBisectProbeIndex? bounds == some state.nextIndex
+      if state.nextIndex >= commits.size then
         throw <| IO.userError "stored bisect nextIndex points past the commit list"
-      if state.nextIndex != expectedIndex then
-        throw <| IO.userError "stored bisect nextIndex does not match the expected probe"
-      if state.currentCommit != commits[expectedIndex]? then
+      unless validProbe do
+        throw <| IO.userError "stored bisect nextIndex is not an eligible probe"
+      if state.currentCommit != commits[state.nextIndex]? then
         throw <| IO.userError "stored bisect currentCommit does not match nextIndex"
 
 /-- Dispatch to the appropriate mode-specific validator. -/

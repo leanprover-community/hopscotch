@@ -107,6 +107,10 @@ structure StrategySpec where
   buildArgs : Array String := #[]
   testArgs : Array String := #[]
   lintArgs : Array String := #[]
+  /-- Absent in older sessions, which all used the ordinary midpoint. -/
+  preferCached : Option Bool := none
+  lakeRevisionEndpoint : Option String := none
+  cacheSearchRadius : Option Nat := none
   deriving Repr, Inhabited, BEq, ToJson, FromJson
 
 /-- On-disk state schema version; increment whenever `PersistedState` or its nested
