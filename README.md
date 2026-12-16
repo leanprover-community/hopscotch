@@ -359,3 +359,10 @@ If the state directory does not exist, `clean` exits cleanly with a message and 
 ## Companion: `lakedit`
 
 [`lakedit`](docs/lakedit.md) is a small CLI built in the same repo that rewrites a lakefile `require` block to point at a local path — useful for testing a local checkout before running a `hopscotch` session.
+
+## Lean toolchain
+
+hopscotch's own `lean-toolchain` tracks stable Lean releases (no release
+candidates). It does not constrain the toolchains of the projects it tests,
+since it runs them through `elan run`. Bumps are made by pull request
+(currently prepared by Kim Morrison's toolchain agent).
