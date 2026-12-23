@@ -72,6 +72,7 @@ private def readPinnedRev (projectDir : System.FilePath) : IO String := do
 -- Failure modes written to mockLakeModePath by configureMockLake:
 --   "success"                         — all commands succeed
 --   "fail-build"                       — build fails for revs prefixed "badbuild"
+--   "fail-cache"                       — both caches fail; only badbuild fails to build
 --   "fail-test"                        — test fails for revs prefixed "badtest" (build still succeeds)
 --   "fail-lint"                        — lint fails for revs prefixed "badlint" (build/test still succeed)
 --   "missing-driver"                   — test/lint emit Lake's "no <test|lint> driver configured" error and fail
@@ -110,7 +111,16 @@ def runMockLake (args : List String) : IO UInt32 := do
   if let some dep := dependencyName? then
     IO.FS.withFile (mockLakeDepsPath projectDir) .append fun handle => do
       handle.putStrLn dep
-  if mode == "fail-build-and-mutate-toolchain" && stage == "update" && rev.startsWith "mutatetoolchain" then
+  if mode == "fail-cache" then
+    if stage == "update" then
+      return if (← IO.getEnv "MATHLIB_NO_CACHE_ON_UPDATE") == some "1" then 0 else 1
+    if stage == "exe" then
+      if extraArgs == #["cache", "get"] && (← IO.getEnv "MATHLIB_USE_LAKE_CACHE").isSome then
+        IO.FS.withFile (mockLakeArgsPath projectDir) .append fun handle =>
+          handle.putStrLn "unexpected native override on legacy fetch"
+      return 1
+    return if stage == "build" && rev.startsWith "badbuild" then 1 else 0
+  else if mode == "fail-build-and-mutate-toolchain" && stage == "update" && rev.startsWith "mutatetoolchain" then
     -- Simulates a lake update that rewrites lean-toolchain; tests that bisect restores the baseline before each probe.
     IO.FS.writeFile (projectDir / "lean-toolchain") "leanprover/lean4:v9.9.9\n"
     pure 0

@@ -399,6 +399,87 @@ private def «bisect resumes interrupted midpoint probe» : IO Unit := do
     assertEq ["build:good2", "update:good3", "build:good3", "update:badbuild4"] calls
       "resumed bisect runs should reuse cached probes and restart the interrupted midpoint at the saved stage, then restore the culprit commit"
 
+private def «cache misses and failed downloads cannot move the bisect boundary» : IO Unit := do
+  withTempDir "hopscotch-cache-miss" fun dir => do
+    let projectDir := dir / "downstream"
+    let commits := dir / "commits.txt"
+    makeDownstreamProject projectDir
+    let lakefile := projectDir / "lakefile.toml"
+    IO.FS.writeFile lakefile ((← IO.FS.readFile lakefile).replace "batteries" "mathlib")
+    IO.FS.writeFile commits "good0\ngood1\nbadbuild2\n"
+    configureMockLake projectDir "fail-cache"
+    let strategy := Runner.lakefileStrategy "mathlib" (← mockLakeCommand)
+    let result ← Runner.run {
+      itemSource := .file commits
+      projectDir := projectDir
+      strategy := { strategy with cacheAvailable := fun _ rev => pure (rev == "badbuild2") }
+      runMode := .bisect
+      preferCached := true
+      quiet := true
+    } ignoreOutput
+    assertEq 1 result.exitCode "the final build should fail"
+    let state ← loadState (← State.mkPaths projectDir).statePath
+    assertEq (some "good1") state.lastSuccessfulCommit "the uncached midpoint should build"
+    assertEq (some "badbuild2") state.currentCommit "only the endpoint fails to build"
+    let args := (← IO.FS.readFile (mockLakeArgsPath projectDir)).trimAscii.copy.splitOn "\n"
+    let native := "exe:cache get --lake-cache Mathlib"
+    let legacy := "exe:cache get"
+    assertEq ["update:", native, legacy, "build:", "update:", legacy, "build:",
+      "update:", native, legacy] args "try native only on a hit and clear the override for legacy"
+
+private def «bisect resumes the selected cached pivot and keeps adjacent bounds» : IO Unit := do
+  withTempDir "hopscotch-cache-pivot" fun dir => do
+    let projectDir := dir / "downstream"
+    let commits := dir / "commits.txt"
+    makeDownstreamProject projectDir
+    IO.FS.writeFile commits <| String.intercalate "\n" <|
+      (List.range 17).map fun i => if i < 11 then s!"good{i}" else s!"badbuild{i}"
+    configureMockLake projectDir "fail-build"
+    let strategy := Runner.lakefileStrategy "batteries" (← mockLakeCommand)
+    let endpoint := some "https://cache.example.test/revisions"
+    let config : Runner.Config := {
+      itemSource := .file commits
+      projectDir := projectDir
+      strategy := { strategy with
+        cacheAvailable := fun url rev => pure (url == endpoint && rev == "badbuild11") }
+      runMode := .bisect
+      preferCached := true
+      lakeRevisionEndpoint := endpoint
+      cacheSearchRadius := 3
+      quiet := true
+    }
+    let paths ← State.mkPaths projectDir
+    try
+      let _ ← Runner.run config fun line => do
+        if line.contains "Attempting commit badbuild11" then
+          throw <| IO.userError "simulated interruption"
+      fail "the cached neighbor should be attempted before the midpoint"
+    catch error =>
+      assertContains "simulated interruption" error.toString
+        "the chosen neighbor should be reached before restarting"
+
+    let interrupted ← loadState paths.statePath
+    assertEq 11 interrupted.nextIndex "the configured radius should reach the cached neighbor"
+    assertEq none interrupted.stage "the preferred pivot should be saved before its first step"
+    match ← CLI.parseArgs #[] ["continue", "--project-dir", projectDir.toString] with
+    | .run resumed =>
+        assertTrue resumed.preferCached "continue should recover the cache preference"
+        assertEq endpoint resumed.lakeRevisionEndpoint "continue should retain the revision endpoint"
+        assertEq 3 resumed.cacheSearchRadius "continue should retain the search radius"
+    | _ => fail "continue should produce a run"
+
+    IO.FS.writeFile (mockLakeCallsPath projectDir) ""
+    let result ← Runner.run { config with strategy } ignoreOutput
+    assertEq 1 result.exitCode "the resumed session should find the failure boundary"
+    let calls := (← IO.FS.readFile (mockLakeCallsPath projectDir)).splitOn "\n"
+    assertEq ["update:badbuild11", "build:badbuild11"] (calls.take 2)
+      "the saved pivot should be used even after the cache hit disappears"
+    let resolved ← loadState paths.statePath
+    assertEq (some "good10") resolved.lastSuccessfulCommit "preserve the exact last good commit"
+    assertEq (some "badbuild11") resolved.currentCommit "preserve the exact first bad commit"
+    let some bisect := resolved.bisect | fail "the result should have bisect bounds"
+    assertEq (bisect.knownGoodIndex + 1) bisect.knownBadIndex "the resolved bounds must be adjacent"
+
 /-- Scenario: bisect aborts if the supplied bad endpoint no longer fails on re-verification
     (without --keep-last-good). -/
 private def «bisect rejects successful bad endpoint» : IO Unit := do
@@ -1176,6 +1257,8 @@ def suite : TestSuite := #[
   test_case «bisect resets toolchain between probes»,
   test_case «bisect treats update failures as bad»,
   test_case «bisect resumes interrupted midpoint probe»,
+  test_case «cache misses and failed downloads cannot move the bisect boundary»,
+  test_case «bisect resumes the selected cached pivot and keeps adjacent bounds»,
   test_case «bisect rejects successful bad endpoint»,
   test_case «bisect all-pass with keep-last-good»,
   test_case «reject mode switch on resume»,

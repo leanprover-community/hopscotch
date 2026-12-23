@@ -44,5 +44,8 @@ lean_exe HopscotchMockLake where
     env := (← getAugmentedEnv)
       |>.push ("HOPSCOTCH_MOCK_LAKE_EXE", some mockLakeExeFile.toString)
       |>.push ("GITHUB_TOKEN", some "hopscotch-test-sentinel-do-not-leak")
+      -- Exercise cache misses with the native update hook enabled, regardless of the caller's env.
+      |>.push ("MATHLIB_USE_LAKE_CACHE", some "1")
+      |>.push ("MATHLIB_NO_CACHE_ON_UPDATE", none)
   }
   child.wait

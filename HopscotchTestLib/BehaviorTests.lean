@@ -1,4 +1,5 @@
 import HopscotchTestLib.TestUtil
+import Hopscotch.MathlibCache
 
 open Hopscotch
 open Hopscotch.State
@@ -316,6 +317,46 @@ private def «bisect 2-element list is immediately resolved» : IO Unit := do
   let bounds : Runner.BisectBounds := { knownGoodIndex := 0, knownBadIndex := 1 }
   assertEq (none : Option Nat) (Runner.nextBisectProbeIndex? bounds)
     "adjacent bisect bounds should return none — no midpoint probe needed"
+  assertEq #[] (Runner.bisectCacheCandidates bounds) "an adjacent window has no cache candidates"
+
+private def «cache candidates stay near the midpoint» : IO Unit := do
+  assertEq #[112, 111, 113, 110, 114, 109, 115, 108, 116, 107, 117]
+    (Runner.bisectCacheCandidates { knownGoodIndex := 100, knownBadIndex := 124 })
+    "try the midpoint and its five closest neighbors on each side in distance order"
+  assertEq #[12, 13]
+    (Runner.bisectCacheCandidates { knownGoodIndex := 10, knownBadIndex := 15 })
+    "retain the middle half when there are fewer candidates"
+  assertEq #[1] (Runner.bisectCacheCandidates { knownGoodIndex := 0, knownBadIndex := 2 })
+    "use only the interior commit when the bounds are two apart"
+  let bounds : Runner.BisectBounds := { knownGoodIndex := 0, knownBadIndex := 16 }
+  assertEq #[8] (Runner.bisectCacheCandidates bounds 0) "radius zero only checks the midpoint"
+  assertEq #[8, 7, 9, 6, 10, 5, 11, 4, 12] (Runner.bisectCacheCandidates bounds 20)
+    "a larger radius still stays inside the middle half"
+
+private def «native cache honors Lake and Mathlib flags» : IO Unit := do
+  let enabled := MathlibCache.nativeCacheEnabled
+  assertTrue (enabled none none none none) "default settings should allow native cache checks"
+  assertTrue (enabled (some "1") (some "off") (some "yes") none) "explicitly enabled"
+  for flag in ["0", "N", "no", "f", "FALSE", "Off"] do
+    assertEq false (enabled none none (some flag) none) s!"LAKE_ARTIFACT_CACHE={flag}"
+  for flag in ["1", "Y", "yes", "t", "TRUE", "On"] do
+    assertEq false (enabled none (some flag) none none) s!"LAKE_NO_CACHE={flag}"
+  assertEq false (enabled (some " False ") none none none) "Mathlib opt-out"
+  assertEq false (enabled none none none (some "")) "empty cache directory"
+
+private def «Lake mapping URL uses the commit and normalized toolchain» : IO Unit := do
+  let sha := String.ofList (List.replicate 40 'a')
+  assertEq
+    (some s!"https://lakecache.mathlib.org/revisions/mathlib4/mathlib/leanprover-lean4-v4.37.0-rc2/{sha}/{sha}.jsonl")
+    (MathlibCache.revisionURL? sha "v4.37.0-rc2\n") "use the full SHA twice and normalize release aliases"
+  assertEq none (MathlibCache.revisionURL? "master" "v4.37.0-rc2")
+    "only full immutable revisions can be probed"
+  assertEq
+    (some s!"http://127.0.0.1:9000/cache/revisions/mathlib4/mathlib/leanprover-lean4-v4.37.0-rc2/{sha}/{sha}.jsonl")
+    (MathlibCache.revisionURL? sha "v4.37.0-rc2" "http://127.0.0.1:9000/cache/revisions/")
+    "use the configured revision base and normalize trailing slashes"
+  assertEq none (MathlibCache.revisionURL? sha "v4.37.0-rc2" "https://example.test/revisions?secret=abc")
+    "reject a configured endpoint whose query would change the object path"
 
 def suite : TestSuite := #[
   test_case «commit list normalization»,
@@ -331,7 +372,10 @@ def suite : TestSuite := #[
   test_case «CRLF line endings in item list are normalized»,
   test_case «CR-only line endings in item list are normalized»,
   test_case «GitHub API error detection requires both message and documentation_url»,
-  test_case «bisect 2-element list is immediately resolved»
+  test_case «bisect 2-element list is immediately resolved»,
+  test_case «cache candidates stay near the midpoint»,
+  test_case «native cache honors Lake and Mathlib flags»,
+  test_case «Lake mapping URL uses the commit and normalized toolchain»
 ]
 
 end HopscotchTestLib.BehaviorTests

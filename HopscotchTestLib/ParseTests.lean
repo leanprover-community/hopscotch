@@ -63,6 +63,26 @@ private def «dep scan mode linear» : IO Unit := do
   let config ← parse ["dep", "mathlib", "--from", "abc", "--to", "def", "--scan-mode", "linear"]
   assertEq .linear config.runMode "should be linear mode"
 
+private def «dep cache options can come from config or CLI» : IO Unit := do
+  withTempDir "hopscotch-cache-options" fun dir => do
+    let settings := dir / "hopscotch.json"
+    IO.FS.writeFile settings
+      "{\"preferCached\":true,\"lakeRevisionEndpoint\":\"https://cache.example/revisions/\",\"cacheSearchRadius\":5}"
+    let args := ["dep", "mathlib", "--from", "abc", "--to", "def", "--config-file", settings.toString]
+    let stored ← parse args
+    assertTrue stored.preferCached "config should enable cache-aware pivots"
+    assertEq (some "https://cache.example/revisions") stored.lakeRevisionEndpoint
+      "config should set and normalize the endpoint"
+    assertEq 5 stored.cacheSearchRadius "config should set the radius"
+    let overridden ← parse (args ++ ["--lake-revision-endpoint", "http://localhost:8000/revisions",
+      "--cache-search-radius", "0"])
+    assertEq (some "http://localhost:8000/revisions") overridden.lakeRevisionEndpoint
+      "an explicit endpoint should override the config"
+    assertEq 0 overridden.cacheSearchRadius "radius zero should override the configured value"
+    let cli ← parse (["dep", "mathlib", "--from", "abc", "--prefer-cached"])
+    assertTrue cli.preferCached "the flag should enable cache-aware pivots"
+    assertEq Runner.defaultCacheSearchRadius cli.cacheSearchRadius "use the default radius"
+
 /-- Scenario: `dep` with `--quiet` sets quiet flag. -/
 private def «dep quiet flag» : IO Unit := do
   let config ← parse ["dep", "mathlib", "--from", "abc", "--to", "def", "--quiet"]
@@ -356,6 +376,7 @@ def suite : TestSuite := #[
   test_case «dep file source»,
   test_case «dep scan mode bisect»,
   test_case «dep scan mode linear»,
+  test_case «dep cache options can come from config or CLI»,
   test_case «dep quiet flag»,
   test_case «dep allow dirty workspace»,
   test_case «dep project dir»,
